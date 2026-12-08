@@ -95,9 +95,9 @@ def calculation_requests(response):
             require(literal is not None, 'Expected named p_request with the confirmed canonical JSON')
             found.append((match.group(1).lower(), json.loads(literal.group(1).replace("''", "'"))))
         require(not re.search(r"p_\w+\s*=>\s*'NULL'", sql, re.I), 'Passed string NULL')
-    require([name for name, _ in found] == ['check_inputs', 'calc_totals'],
-            'Expected one input check followed by one totals call')
-    require(found[0][1] == found[1][1], 'Input check and calculation used different requests')
+    require(len(found) >= 2 and found[0][0] == 'check_inputs' and all(name == 'calc_totals' for name, _ in found[1:]),
+            'Expected input check followed by totals calls')
+    require(all(request == found[0][1] for _, request in found[1:]), 'Input check and calculation used different requests')
     return found[0][1]
 
 
@@ -158,6 +158,49 @@ def verify_monthly_totals(response, rows):
         require(value.is_finite(), 'Non-finite monthly amount for '+scenario)
         require(scenario not in observed or observed[scenario] == value, 'Conflicting displayed totals for '+scenario)
         observed[scenario] = value
+    # A monthly heading supplies units to its contiguous scenario list. A new
+    # prose/heading line ends that context so annual or one-time lists cannot pass.
+    monthly_context = False
+    for line in text.splitlines():
+        plain = line.replace('**', '').replace('`', '').strip()
+        direct = re.match(r'^(?:[-*]\s+)?Recurring monthly(?: cost| total| subtotal)?\s*\((LOW|EXPECTED|HIGH|STRESS)\):\s*\$([\d,]+(?:\.\d+)?)\s*$', plain, re.I)
+        contextual = re.match(r'^(?:[-*]\s+)(LOW|EXPECTED|HIGH|STRESS):\s*\$([\d,]+(?:\.\d+)?)(?:\s*\(.*\))?\s*$', plain, re.I) if monthly_context else None
+        match = direct or contextual
+        if match:
+            scenario, amount = match.groups()
+            scenario = scenario.upper()
+            value = Decimal(amount.replace(',', ''))
+            require(scenario not in observed or observed[scenario] == value, 'Conflicting displayed totals for '+scenario)
+            observed[scenario] = value
+        elif plain:
+            monthly_context = bool(re.match(r'^(?:#+\s*)?Recurring monthly(?: cost| totals?)?(?:, by scenario| \(priced-area subtotal\))?:?$', plain, re.I))
+    # Narrative amounts may inherit a single scenario from a Markdown heading.
+    # Require an explicit monthly-cost label; annual/one-time figures do not qualify.
+    heading_scenario = None
+    for line in text.splitlines():
+        plain = line.replace('**', '').replace('`', '').strip()
+        if plain.startswith('#'):
+            labels = re.findall(r'\b(LOW|EXPECTED|HIGH|STRESS)\b', plain, re.I)
+            heading_scenario = labels[0].upper() if len(labels) == 1 else None
+        elif heading_scenario:
+            match = re.search(r'(?i)\b(?:monthly recurring cost|recurring monthly cost) (?:is|:)\s*\$([\d,]+(?:\.\d+)?)', plain)
+            if match:
+                value = Decimal(match[1].replace(',', ''))
+                require(heading_scenario not in observed or observed[heading_scenario] == value, 'Conflicting displayed totals for '+heading_scenario)
+                observed[heading_scenario] = value
+    # Accept explicit scenario-labelled monthly bullets, while rejecting unrelated
+    # one-time amounts and numbers embedded in prepared request JSON.
+    for line in text.splitlines():
+        plain = line.replace('**', '').replace('`', '').strip()
+        match = re.match(r'^(?:[-*]\s+)?((?:LOW|EXPECTED|HIGH|STRESS)(?:\s*/\s*(?:LOW|EXPECTED|HIGH|STRESS))*)(?:\s*\([^)]*\))?:\s*\$([\d,]+(?:\.\d+)?)\s*(?:/month|per month|monthly)\b(.*)$', plain, re.I)
+        if match:
+            labels, amount, suffix = match.groups()
+            scenarios = [label.strip().upper() for label in labels.split('/')]
+            require(len(scenarios) == 1 or re.match(r'\s+each\b', suffix, re.I), 'Grouped monthly amounts must explicitly say each')
+            value = Decimal(amount.replace(',', ''))
+            for scenario in scenarios:
+                require(scenario not in observed or observed[scenario] == value, 'Conflicting displayed totals for '+scenario)
+                observed[scenario] = value
     # Accept labelled monthly-USD text charts as well as tables. Scope parsing
     # to fenced chart blocks so unrelated numbers or prepared JSON cannot pass.
     for block in re.findall(r'```[^\n]*\n(.*?)```', text, re.S):
@@ -173,7 +216,7 @@ def verify_monthly_totals(response, rows):
             value = Decimal(amount.replace(',', ''))
             require(scenario not in observed or observed[scenario] == value, 'Conflicting displayed totals for '+scenario)
             observed[scenario] = value
-    require({row[0] for row in rows} == {'LOW', 'EXPECTED', 'HIGH'}, 'Missing calculator scenario totals')
+    require(bool(rows) and len({row[0] for row in rows}) == len(rows) and {row[0] for row in rows} <= {'LOW', 'EXPECTED', 'HIGH', 'STRESS'}, 'Missing or invalid calculator scenario totals')
     require(set(observed) == {row[0] for row in rows}, 'Displayed scenarios do not match the requested scenarios')
     for scenario, monthly, status in rows:
         require(status == 'OK' and monthly is not None, 'Calculator did not return a complete '+scenario)
@@ -220,7 +263,7 @@ class AgentClient:
         self.agent_id, self.output, self.timeout = agent_id, output, timeout
 
     def turn(self, label, prompt, conversation_id=None):
-        body = {'model': 'genie-agent', 'stream': True, 'input': [
+        body = {'model': 'genie-agent', 'stream': True, 'enable_viz': True, 'input': [
             {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': prompt}]}]}
         if conversation_id:
             body['conversation_id'] = conversation_id

@@ -18,6 +18,37 @@ class FirstEstimateTests(unittest.TestCase):
     def run_request(self, request):
         return json.loads(self.a.run(self.m, request, self.rates, named=False))
 
+    def test_intake_defaults_match_applied_quantity_baselines(self):
+        rows={(a,f):(req,default) for a,f,typ,req,default,q in self.a.intake_questions(self.m)}
+        for area,fields in self.a.REQUIRED_DEFAULTS.items():
+            for field,baseline in fields.items():
+                with self.subTest(area=area,field=field):
+                    requirement,encoded=rows[area,field]
+                    self.assertTrue(requirement.startswith('DEFAULT'))
+                    self.assertIsNotNone(encoded)
+                    self.assertIsInstance(json.loads(encoded),(int,float))
+        self.assertEqual(json.loads(rows['processing','runtime_hours_expected'][1]),2)
+        self.assertTrue(rows['processing','workload_type'][0].startswith('REQUIRED'))
+        self.assertTrue(rows['model_endpoints','model'][0].startswith('REQUIRED'))
+
+    def test_recovery_preserves_facts_and_uses_checked_request(self):
+        req={'_first_estimate':True,'sql':{'concurrent_users':-1},
+             '_areas':{'storage':'EXCLUDED'}}
+        original=copy.deepcopy(req)
+        result=self.run_request(req)
+        self.assertEqual(result['status'],'NEEDS_INPUT')
+        self.assertEqual(result['totals'],[])
+        self.assertIn('dcp_check_inputs(p_request => updated_json)',result['next_step'])
+        self.assertIn('dcp_calc_totals(p_request => updated_json)',result['next_step'])
+        self.assertNotIn('dcp_request(',result['next_step'])
+        self.assertNotIn('p_overrides',result['next_step'])
+        self.assertEqual(req,original)
+        req['sql']['concurrent_users']=10
+        self.assertEqual(json.loads(self.a.run_check(self.m,req))['status'],'READY')
+        revised=self.run_request(req)
+        self.assertEqual(revised['status'],'OK')
+        self.assertEqual(next(a['state'] for a in revised['areas'] if a['area']=='storage'),'EXCLUDED')
+
     def test_first_sql_estimate_prices_known_area_and_keeps_unknown_scope_pending(self):
         req={'_first_estimate':True,'sql':{'concurrent_users':10}}
         original=copy.deepcopy(req)
@@ -65,7 +96,7 @@ class FirstEstimateTests(unittest.TestCase):
         self.assertIn('BAD-SQL',result['confidence']['reason'])
 
     def test_monthly_model_token_aggregate_matches_source_formula(self):
-        req={'_first_estimate':True, 'model_days_per_month':1,
+        req={'_first_estimate':True, 'scenarios':['LOW','EXPECTED','HIGH'], 'model_days_per_month':1,
              'model_endpoints':[{'model':'gpt-5.4-nano','calls_per_day':1,
                 'input_tokens_low':1000000,'input_tokens_expected':1000000,'input_tokens_high':1000000,
                 'output_tokens_low':100000,'output_tokens_expected':100000,'output_tokens_high':100000}],
@@ -146,7 +177,40 @@ class FirstEstimateTests(unittest.TestCase):
         self.assertEqual({item['model'] for item in prepared['one_time_model_jobs']},{'gpt-5-4','gte-large-en'})
         self.assertAlmostEqual(sum(item['calls_per_day'] for item in prepared['model_endpoints']),990)
         result=self.run_request(request)
-        self.assertEqual([t['recurring_monthly_usd'] for t in result['totals']],[106.08,481.93,857.78])
-        self.assertEqual([t['one_time_usd'] for t in result['totals']],[509.29,530.54,551.79])
+        self.assertEqual([t['recurring_monthly_usd'] for t in result['totals']],[106.08,481.93,857.78,1072.22])
+        self.assertEqual([t['one_time_usd'] for t in result['totals']],[509.29,530.54,551.79,551.79])
         request['_model_planning']['profile']='RAG_REFERENCE_V2'
         self.assertEqual(json.loads(self.a.run_check(self.m,request))['status'],'NEEDS_INPUT')
+
+    def test_fallback_pricing_is_provisional_and_low_confidence(self):
+        request={'_first_estimate':True,'sql':{'concurrent_users':10},
+                 '_areas':{a:'NOT_APPLICABLE' for a in self.a.AREAS if a!='sql'}}
+        rates=copy.deepcopy(self.rates)
+        for row in rates['rows']:
+            if row['sku']=='SQL_PRO':
+                row.update(status='REFERENCE_ONLY',notes='PROVISIONAL estimate, not a governed estimate: fallback price used; latest expired corresponding price; source validity 2020-01-01 to 2022-01-01')
+        result=json.loads(self.a.run(self.m,request,rates,named=False))
+        self.assertEqual(result['status'],'OK')
+        self.assertEqual(result['confidence']['rating'],'LOW')
+        self.assertIn('not a governed estimate',result['summary'])
+        self.assertIn('2022-01-01',result['confidence']['reason'])
+        self.assertTrue(all(t['recurring_monthly_usd']>0 for t in result['totals']))
+
+    def test_four_scenarios_use_source_stress_math(self):
+        request={'_first_estimate':True,'scenarios':['LOW','EXPECTED','HIGH','STRESS'],
+                 'sql':{'concurrent_users':10},
+                 '_areas':{a:'NOT_APPLICABLE' for a in self.a.AREAS if a!='sql'}}
+        result=self.run_request(request)
+        self.assertEqual([t['scenario'] for t in result['totals']],request['scenarios'])
+        built=self.a.build_request(self.m,request)
+        source=self.m.estimate(built,self.a.build_pricing(self.m,self.rates))
+        self.assertEqual(result['totals'],self.a.shape(self.m,source,self.rates)['totals'])
+        self.assertGreater(result['totals'][3]['recurring_monthly_usd'],result['totals'][2]['recurring_monthly_usd'])
+        self.assertIn('operating sensitivity',result['totals'][3]['label'])
+
+    def test_first_estimate_defaults_all_scenarios_but_preserves_explicit_subset(self):
+        req={'_first_estimate':True,'sql':{'concurrent_users':10}}
+        result=self.run_request(req)
+        self.assertEqual([r['scenario'] for r in result['totals']],['LOW','EXPECTED','HIGH','STRESS'])
+        req['scenarios']=['EXPECTED']
+        self.assertEqual([r['scenario'] for r in self.run_request(req)['totals']],['EXPECTED'])

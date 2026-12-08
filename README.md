@@ -113,3 +113,11 @@ one-time cost and does not replace recurring query activity. The source token
 and corpus assumptions are audited with LOW confidence. Retrieval/vector search
 itself remains unpriced. Supplied model components cannot be overwritten.
 The 85/15 split and V2 profile were withdrawn; core formulas remain unchanged.
+
+## Feedback-driven instruction improvement
+
+The opt-in Databricks GEPA job imports Genie monitoring ratings and full conversation context, evaluates instructions on an isolated clone, and records training/holdout results in MLflow. See [GEPA workflow](docs/GENIE_GEPA_OPTIMIZATION.md). New first estimates include LOW, EXPECTED, HIGH and STRESS by default; STRESS is a sensitivity, not a forecast.
+
+## Genie policy maintenance
+
+See the [best-practices review](docs/GENIE_BEST_PRACTICES_REVIEW.md) for the short global policy, function-contract responsibilities and known presentation limitations. Change calculator rules in their owning modules, regenerate artifacts, and validate conversations before updating the live agent.

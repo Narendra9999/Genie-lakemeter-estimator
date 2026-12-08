@@ -1,0 +1,26 @@
+resources:
+  jobs:
+    prompt_optimization:
+      name: dcp-genie-feedback-gepa
+      description: Opt-in GEPA improvement from Genie ratings; isolated clone; no automatic promotion.
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      tasks:
+        - task_key: optimize_instructions
+          environment_key: gepa_environment
+          notebook_task:
+            notebook_path: ../notebooks/10_optimize_genie_instructions.py
+            base_parameters:
+              source_space_id: ${var.space_id}
+              experiment_path: /Shared/dcp-genie-gepa
+              prompt_name: ${var.catalog}.${var.schema}.dcp_genie_gepa
+              reflection_model: databricks:/databricks-claude-sonnet-4-6
+              max_metric_calls: "24"
+      environments:
+        - environment_key: gepa_environment
+          spec:
+            client: "4"
+            dependencies:
+              - mlflow[genai]==3.18.0
+              - gepa==0.1.4
+              - databricks-agents==1.13.0

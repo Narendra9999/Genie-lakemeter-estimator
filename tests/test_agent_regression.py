@@ -57,6 +57,22 @@ class AgentRegressionTests(unittest.TestCase):
             with self.subTest(queries=queries):
                 with self.assertRaises(AssertionError): calculation_requests(response(queries=queries))
 
+    def test_chart_requery_must_preserve_the_validated_request(self):
+        def sql(name,req):
+            return "SELECT scenario FROM c.s."+name+"(p_request => '"+json.dumps(req)+"')"
+        queries=[sql('dcp_check_inputs',self.request),sql('dcp_calc_totals',self.request)]
+        self.assertEqual(calculation_requests(response(queries=queries+[queries[-1]])),self.request)
+        changed=copy.deepcopy(self.request);changed['scenarios']=['EXPECTED']
+        with self.assertRaises(AssertionError):
+            calculation_requests(response(queries=queries+[sql('dcp_calc_totals',changed)]))
+
+    def test_single_scenario_heading_requires_monthly_cost_label(self):
+        valid='## Batch — EXPECTED Scenario Estimate\nEstimated monthly recurring cost is **$27.00**, annual $324.00.\nConfidence LOW'
+        verify_monthly_totals(response(valid),[['EXPECTED','27.00','OK']])
+        for invalid in [valid.replace('monthly recurring cost','annual cost'), valid.replace('$27.00','$99.00'),valid.replace('EXPECTED','HIGH')]:
+            with self.assertRaises(AssertionError):
+                verify_monthly_totals(response(invalid),[['EXPECTED','27.00','OK']])
+
     def test_explicit_inactive_scope_must_not_be_asked_again(self):
         text = 'NEW-WORKLOAD-ID-TEST / NEW-C01: what business name? Does 2 DBU/hour apply to all scenarios?'
         check_translation_intake(response(text))
@@ -156,3 +172,62 @@ class AgentRegressionTests(unittest.TestCase):
                     chart.replace('Monthly USD', 'Annual USD'),
                     chart.replace('HIGH ███ $54.00', '')):
             with self.assertRaises(AssertionError): verify_monthly_totals(response(bad), rows)
+
+    def test_financial_checks_accept_returned_stress_and_reject_wrong_stress_cost(self):
+        rows=[['LOW','13.50','OK'],['EXPECTED','27.00','OK'],['HIGH','54.00','OK'],['STRESS','99.00','OK']]
+        verify_monthly_totals(self.financial_response(extra='| STRESS | $99.00 |\n'),rows)
+        with self.assertRaises(AssertionError):
+            verify_monthly_totals(self.financial_response(extra='| STRESS | $98.00 |\n'),rows)
+
+    def test_agent_api_explicitly_enables_native_visualizations(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from agent_regression import AgentClient
+        with tempfile.TemporaryDirectory() as directory:
+            client=AgentClient.__new__(AgentClient)
+            client.agent_id='sandbox'
+            client.output=Path(directory)
+            client.timeout=5
+            client.w=SimpleNamespace(config=SimpleNamespace(host='https://example.invalid',authenticate=lambda:{}))
+            event={'type':'response.completed','response':{'output':[]}}
+            with patch('agent_regression.urllib.request.urlopen') as open_url:
+                open_url.return_value.__enter__.return_value=[('data: '+json.dumps(event)).encode()]
+                client.turn('viz-test','Estimate SQL')
+                body=json.loads(open_url.call_args.args[0].data)
+                self.assertIs(body['enable_viz'],True)
+                self.assertEqual(len(body['input']),1)
+
+
+class MonthlyBulletVerificationTests(unittest.TestCase):
+    def test_labelled_monthly_bullets_match_each_scenario(self):
+        rows=[['LOW','13.50','OK'],['EXPECTED','27.00','OK'],['HIGH','40.50','OK'],['STRESS','40.50','OK']]
+        answer='\n'.join('- '+scenario+': **$'+amount+'/month**' for scenario,amount,_ in rows)+'\nConfidence: LOW'
+        verify_monthly_totals(response(answer),rows)
+        with self.assertRaises(AssertionError):
+            verify_monthly_totals(response(answer.replace('LOW: **$13.50','LOW: **$27.00')),rows)
+        with self.assertRaises(AssertionError):
+            verify_monthly_totals(response(answer.replace('/month',' one-time')),rows)
+
+
+class GroupedMonthlyVerificationTests(unittest.TestCase):
+    def test_grouped_each_and_annotated_stress_preserve_scenario_amounts(self):
+        rows=[['LOW','1.35','OK'],['EXPECTED','1.35','OK'],['HIGH','1.35','OK'],['STRESS','1.69','OK']]
+        answer='- **LOW / EXPECTED / HIGH**: $1.35/month each\n- **STRESS** (operating sensitivity, not a forecast): $1.69/month\nConfidence: LOW'
+        verify_monthly_totals(response(answer),rows)
+        for invalid in [answer.replace(' each',''),answer.replace('$1.69','$1.35')]:
+            with self.assertRaises(AssertionError):verify_monthly_totals(response(invalid),rows)
+
+
+class MonthlyContextVerificationTests(unittest.TestCase):
+    def test_single_explicit_monthly_label_preserves_subset(self):
+        rows=[['EXPECTED','27.00','OK']]
+        verify_monthly_totals(response('- **Recurring monthly cost (EXPECTED): $27.00**\nConfidence LOW'),rows)
+        with self.assertRaises(AssertionError):
+            verify_monthly_totals(response('- Annual cost (EXPECTED): $27.00\nConfidence LOW'),rows)
+
+    def test_monthly_heading_applies_only_to_its_scenario_list(self):
+        rows=[['LOW','13.50','OK'],['EXPECTED','27.00','OK'],['HIGH','40.50','OK'],['STRESS','40.50','OK']]
+        text='**Recurring monthly cost, by scenario:**\n'+ '\n'.join('- '+a+': **$'+b+'**' for a,b,_ in rows)+'\nAnnual costs:\n- LOW: $9999.00\nConfidence LOW'
+        verify_monthly_totals(response(text),rows)
+        with self.assertRaises(AssertionError):verify_monthly_totals(response(text.replace('Recurring monthly cost, by scenario','Annual costs')),rows)

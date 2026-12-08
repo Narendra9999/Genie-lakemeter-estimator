@@ -40,7 +40,7 @@ def build_rows():
      note='LOW/HIGH bounds price corresponding scenarios; absent bounds leave those scenarios pending. A single runtime supplied through dcp_request is mapped to all scenarios.'
     elif f.name=='runs_per_month':
      req='CONDITIONAL';applies='Required for SCHEDULED_BATCH, ML_TRAINING and BATCH_SCORING; EVENT_DRIVEN_BATCH has scenario planning defaults; not used for CONTINUOUS_STREAMING.'
-     note='Event-driven default LOW/EXPECTED/HIGH/STRESS runs: 0/1/1/4. Disclose and confirm assumptions; zero is not a forecast.'
+     note='Event-driven default LOW/EXPECTED/HIGH/STRESS runs: 0/1/1/4. Disclose planning assumptions; zero is not a forecast.'
     elif f.name in ('streaming_mode','latency_requirement'):
      applies='CONTINUOUS_STREAMING classification.';note='UNCONFIRMED may select a Jobs pricing proxy; seconds-level or true continuous streaming selects a pipeline path whose rate can remain pending.'
     elif f.name=='dbu_per_hour':note='Scenario map overrides supplied calibration and planning intensity; optional, not a cluster size.'
@@ -67,9 +67,9 @@ def build_rows():
    example=EXAMPLES.get(f.name,default)
    if f.name=='model':example=model.DEFAULT_MODEL_CONVERSIONS[0].model;allowed='Exact effective model in the DCP conversion registry; no substitute model.'
    if f.name in adapter.REQUIRED_DEFAULTS.get(area, {}):
-    default=adapter.REQUIRED_DEFAULTS[area][f.name]
+    default=default if default is not None else adapter.REQUIRED_DEFAULTS[area][f.name]
     req='DEFAULT'
-    note+=' Omitted values use this planning baseline and force LOW overall confidence. Explicit null remains unknown; supplied scenario values are preserved.'
+    note='Omitted values use the source calculator default when available, otherwise this planning baseline, with LOW confidence. Explicit null remains unknown; supplied scenario values are preserved. EXPECTED tokens use the source midpoint when both bounds are supplied.'
    if f.name=='component_id':
     req='DEFAULT';note='Generated collision-free when omitted; preserves every supplied identifier. Does not lower confidence.'
    if role=='IDENTITY' and f.name!='component_id':

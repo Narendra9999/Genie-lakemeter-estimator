@@ -1,3 +1,41 @@
+## Concise policy and intake metadata — 2026-12-04
+
+- Global instructions reduced from 19,458 to 4,630 characters (76.2%). Detailed translation contracts remain with dcp_check_inputs; defaults, RAG math and pricing remain in code.
+- Corrected intake metadata that labeled defaultable runtime as required with no default; source defaults remain authoritative and explicit null remains unknown.
+- Removed obsolete legacy-builder recovery guidance; revised requests must be checked before calculation.
+- Local suite: **87 PASS**; strict bundle validation PASS.
+- Diagnostic clone: discovery question PASS; defaulted batch, explicit EXPECTED-only, RAG and five-engine financial results match direct calculator SQL. Saved valid responses reverified after parser fixes; no retry-to-pass for those corrections.
+- Mixed-engine monthly USD: LOW 89.78, EXPECTED 127.48, HIGH 286.18, STRESS 480.12.
+- **Open presentation gaps:** wide native result tables; mixed-engine chart SQL filters out STRESS even though totals contain it. Financial verification is not a chart-compliance pass.
+- Source agent updated and read back successfully; post-deployment SQL smoke PASS against direct calculator: LOW 24.20, EXPECTED 48.40, HIGH 193.60, STRESS 387.20 USD/month.
+- Evidence: `benchmark/results/concise-policy-20261204/`; audit: `docs/GENIE_BEST_PRACTICES_REVIEW.md`.
+
+## Four-scenario estimates and GEPA pilot — 2026-12-04
+
+- STRESS enabled by default for first estimates with omitted scenarios; explicit subsets preserved. Source calculator math unchanged.
+- Local suite: **83 PASS**. New coverage includes source STRESS parity, scenario defaults/subsets, four-scenario financial verification, feedback provenance and train/holdout leakage checks.
+- fevm Agent Mode SQL estimate **PASS**: LOW 24.20, EXPECTED 48.40, HIGH 193.60, STRESS 387.20; visible figures match direct calculator results. Evidence: `benchmark/results/stress-20261204T185806Z/`.
+- Direct fevm tests **PASS**: all five STRESS engines, explicit EXPECTED-only subset, RAG recurring stress with unchanged one-time indexing HIGH/STRESS values. Evidence: `benchmark/results/stress-direct-20261204T190212Z/`.
+- Feedback inventory: five rated messages (one positive, four negative) from the requested Genie monitoring page, plus six additional unrated examples. Export preserves prior turns and rating comments.
+- GEPA pilot completed: job `760306555785559`, run `329988904745152`; MLflow experiment `4158306373150802`, run `893318639a544b399b7d677d538e1402`. All five rated messages plus six unrated examples imported; nine training and two holdout examples split by conversation. Two prompt candidates evaluated within 24 optimizer metric calls.
+- Training judge mean: **0.5367 → 0.6056**. Independent holdout mean: **0.49 → 0.10**. Candidate **NOT PROMOTED**: mixed-workload prose still omitted STRESS, and another holdout response introduced streaming/proxy assumptions that require review. These are pilot judge scores, not accuracy percentages.
+- Registered candidate: `prompts:/fevm_catalog_naren.dcp_phase1_dab_validation.dcp_genie_gepa/7`. Source instructions retain the manually authored policy, not the optimized candidate. Pilot evidence: `benchmark/results/gepa-20261204T192503Z/` and MLflow artifacts.
+- Evaluation limitation: the pilot verifier rejected some valid narrative amount formats. Grouped monthly labels ($1.35 each for LOW/EXPECTED/HIGH; STRESS $1.69) were independently reverified against the calculator and pass the corrected parser. Another holdout used monthly context in a heading rather than per-row units. Original scores remain unaltered; therefore they cannot isolate all behavioral defects from parser limitations. The missing-STRESS and unsupported-assumption concerns still prevent promotion.
+- Integration fixes: documented `enable_viz: true`, single-message historical-context replay, worker verifier imports and SDK-authenticated GEPA reflection. Transport failures stop preflight; behavioral failures are scored. Native visualization tool and artifact observed together. Items pagination refuses silent truncation when an unsupported cursor is encountered.
+- Earlier stopped/failed pilots are integration history, not improvement evidence. A focused source instruction example now distinguishes LOW/EXPECTED/HIGH prose from an explicit only/JSON restriction; live five-engine prose selection and explicit EXPECTED-only JSON selection both PASS against direct calculator amounts. Evidence: `benchmark/results/stress-selection-20261204/REVERIFIED_SUMMARY.json`; the latter uses the same saved response after correcting its monthly-label parser, with original failure evidence preserved.
+
+
+## Account-price fallbacks — 2026-12-02
+
+- Local regression: **68 tests PASS**; generated Genie configuration copies match; whitespace checks PASS.
+- fevm SQL fixture selection: **7 PASS** (active regional, latest expired regional, active generic, expired generic, future-price exclusion, active generic over expired regional, conflicting active prices).
+- Deployed UC calculator: expired, generic and combined fallback scenarios **PASS**; all return calculated totals, provisional/not-governed warnings and LOW confidence.
+- Agent Mode: expired-price and generic-SKU fixture disclosures **PASS**; fixture rates restored in finally.
+- fevm bundle deployed; updated rate-refresh job run **611374435076109 SUCCESS**. Real list-price refresh now resolves classic generic `ENTERPRISE_ALL_PURPOSE_COMPUTE` at $0.65/DBU, REFERENCE_ONLY (previously PENDING).
+- Account-price source is empty in fevm. ACCOUNT_PRICES selection was validated with synthetic SQL fixtures; fevm retains LIST_PRICES. Real populated account-price validation in the destination remains outstanding.
+- Additional live probe: custom-runtime scheduled batch remains PENDING because the source calculator routes it to CLASSIC_JOBS_COMPUTE, a recommendation-only path requiring further cost inputs. Generic rate retrieval does not add support for this path. The response also exposed raw pending totals in an attached table; that existing presentation limitation remains.
+- Evidence: `benchmark/results/price-fallback-20261202T202143Z/`. Original agent and billing system tables unchanged.
+
 ## Native chart presentation — 2026-11-19
 
 - Removed adapter-generated Unicode range charts and the instruction requiring copied chart notes. Prefer native visualization of current scenario costs; retain the cost table when unavailable.

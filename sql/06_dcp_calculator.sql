@@ -1,7 +1,7 @@
 CREATE OR REPLACE TABLE __FQ__.dcp_rate_card (
   provider STRING, service STRING, sku STRING, unit STRING, region STRING, rate DOUBLE, status STRING, source STRING,
   effective_start STRING, effective_end STRING, observed_rate DOUBLE, notes STRING, billing_sku STRING, refreshed_at TIMESTAMP)
-COMMENT 'The only rates the DCP calculator uses (one row per calculator RateRecord: provider, sku, unit, region). Databricks DBU rows are loaded from system.billing.account_prices (status GOVERNED) or, in test workspaces, system.billing.list_prices (status REFERENCE_ONLY) by notebook 09; AWS rows are the calculator reference registry. A missing or PENDING rate makes the line PENDING - the agent never substitutes a rate.'
+COMMENT 'The only rates the DCP calculator uses (one row per calculator RateRecord: provider, sku, unit, region). Databricks DBU rows are loaded from system.billing.account_prices (active regional: GOVERNED; generic or expired fallback: REFERENCE_ONLY) or system.billing.list_prices (REFERENCE_ONLY) by the rate refresh; AWS rows are the calculator reference registry. A missing or PENDING rate makes the line PENDING - the agent never substitutes a rate.'
 -- @@
 CREATE TABLE IF NOT EXISTS __FQ__.dcp_requests (
   use_case_id STRING, use_case_name STRING, request_json STRING, source STRING, loaded_at TIMESTAMP)
@@ -13,7 +13,7 @@ LANGUAGE PYTHON
 COMMENT 'DCP Smart Estimation Calculator v4.0.2 (notebooks/dcp_estimator.py, embedded verbatim) as a Unity Catalog function. Runs the input check first (named = true: named use case, validate only; false: ad-hoc or pasted JSON, every required input; NULL: no check) and returns status NEEDS_INPUT with one question per missing or invalid input instead of pricing. Otherwise builds the request (preset or JSON, plus what-if overrides), prices it only with the supplied rate card, and returns the full result JSON or status REJECTED with the calculator validation errors. Internal: call through dcp_calc_totals / dcp_calc_line_items / dcp_calc_details.'
 AS $$
 import sys, types, textwrap
-KEY = "68aff4b62c"
+KEY = "a1f6ae001e"
 DCP_SOURCE_0 = r'''
 """
 DCP Smart Estimation Calculator - reusable core module
@@ -1843,6 +1843,7 @@ def prepare_defaults(m, request):
             obj[key] = value
             applied.append({"field": path + key, "value": value, "affects_cost": quantity})
     if d.get("_first_estimate") is True:
+        put(d, "scenarios", list(m.SCENARIOS_ALL), "", False)
         # Unknown scope is retained, never silently changed to not applicable.
         raw = d.get("_areas")
         if raw is None:
@@ -2004,23 +2005,12 @@ def run(m, request, rates, overrides=None, named=None):
     if named is not None:
         blocking = [r for r in check(m, request, overrides, named) if r["blocking"]]
         if blocking:
-            areas = next((json.loads(r["received"]) for r in blocking if r["issue"] == "AREA_UNCONFIRMED"), None)
-            step = ("When the user answers, make the SAME call again with every earlier value plus the answers - never write a request JSON yourself. "
-                    "Missing values: add them as dcp_request arguments (or, for a pasted JSON kept verbatim, as p_overrides dotted paths). ")
-            if areas:
-                try:
-                    rq = json.loads(request) if isinstance(request, str) else dict(request)
-                    ov = json.loads(overrides) if isinstance(overrides, str) and overrides else dict(overrides or {})
-                    ov.update({f"_areas.{x}": "NOT_APPLICABLE" for x in areas.split(",")})
-                    lit = lambda o: json.dumps(o, separators=(",", ":")).replace("'", "''")
-                    step += ("If the user says the other / remaining areas are not applicable, run exactly: SELECT * FROM <SCHEMA>.dcp_calc_totals("
-                             f"p_request => '{lit(rq)}', p_overrides => '{lit(ov)}') - and add any other values the user gave as dotted p_overrides "
-                             "keys (e.g. \"processing[ADHOC-C01].runs_per_month\": 30, \"storage.s3_read_requests_per_file\": 2). Otherwise: ")
-                except (ValueError, TypeError):
-                    pass
-                step += (f"Area states for {areas}: dcp_request(... same arguments ..., p_not_applicable_areas => '<areas>', p_excluded_areas => '<areas>', "
-                         f"p_unknown_areas => '<areas>') using only the areas the user named; 'the other areas are not applicable' = "
-                         f"p_not_applicable_areas => '{areas}'. For a pasted JSON: p_overrides => '{{\"_areas.<area>\": \"NOT_APPLICABLE\"}}'.")
+            step = ("Preserve the original request and all supplied facts. Merge only the user answers into "
+                    "their request sections and explicit scope states into _areas; never infer NOT_APPLICABLE. "
+                    "For prose/rows use _first_estimate=true, omit missing defaultable quantities, and retain "
+                    "unknown scope. Ask only about unresolved invalid, conflicting or unsupported inputs. "
+                    "Run dcp_check_inputs(p_request => updated_json) again; when READY run "
+                    "dcp_calc_totals(p_request => updated_json) with identical JSON. Do not use the legacy input builder.")
             return json.dumps({"status": "NEEDS_INPUT", "next_step": step, "totals": [], "line_items": [], "compute_decisions": [], "confidence": None,
                                "errors": [f"{r['issue']} {r['field']}" + (f" ({r['component_id']})" if r["component_id"] else "")
                                           + (f", received {r['received']}" if r["received"] is not None else "") + f": {r['question']}"
@@ -2073,6 +2063,13 @@ def run(m, request, rates, overrides=None, named=None):
             output["summary"] = "FIRST ESTIMATE — provisional priced-area subtotal.\n" + output["summary"]
             if pending:
                 output["summary"] += "\n" + reason
+        fallback_lines = [li for li in output['line_items'] if 'fallback price used' in str(li.get('warnings', ''))]
+        if fallback_lines:
+            message = 'PROVISIONAL estimate, not a governed estimate: fallback prices used. ' + '; '.join(sorted({li['warnings'] for li in fallback_lines}))
+            output['notes'].insert(0, message)
+            output['warnings'].append(message)
+            output['confidence'] = {**output['confidence'], 'rating': 'LOW', 'reason': message}
+            output['summary'] = message + '\n' + output['summary']
         return json.dumps(output, default=str)
     except (ValueError, TypeError) as e:
         msgs = [x.strip(" -") for x in str(e).replace("Invalid estimate request:", "").split("\n") if x.strip(" -")]
@@ -2408,9 +2405,15 @@ def intake_questions(m):
             default = None if f_.default is MISSING else f_.default
             req = "REQUIRED" if f_.name in INTAKE_REQUIRED[area] else ("DEFAULT" if default is not None else "OPTIONAL")
             if area == "processing" and f_.name == "runs_per_month":
-                req = "REQUIRED for batch types (EVENT_DRIVEN_BATCH: planning default runs); not used for CONTINUOUS_STREAMING"
+                req = "DEFAULT for scheduled/scoring/training batch; EVENT_DRIVEN_BATCH uses scenario planning runs; not used for CONTINUOUS_STREAMING"
             elif area == "processing" and f_.name == "runtime_hours_expected":
-                req = "REQUIRED for batch types; not used for CONTINUOUS_STREAMING"
+                req = "DEFAULT for batch types; not used for CONTINUOUS_STREAMING"
+            baseline = REQUIRED_DEFAULTS.get(area, {})
+            if f_.name in baseline:
+                if default is None:
+                    default = baseline[f_.name]
+                if not req.startswith("DEFAULT"):
+                    req = "DEFAULT (omitted only; explicit null remains unknown)"
             rows.append((area, f_.name, m._type_text(f_), req, None if default is None else json.dumps(default),
                          QUESTIONS.get(f_.name) or f"{f_.name.replace('_', ' ').capitalize()}?"))
     return rows
@@ -2431,7 +2434,7 @@ LANGUAGE PYTHON
 COMMENT 'DCP input check (calculator v4.0.2, calculator/dcp_adapter.py check): lists every required input that is missing (no calculator default, so the cost would be PENDING), every value of the wrong type or out of range, and anything the calculator would reject. Returns status READY or NEEDS_INPUT. Internal: call through dcp_check_inputs.'
 AS $$
 import sys, types, textwrap
-KEY = "68aff4b62c"
+KEY = "a1f6ae001e"
 DCP_SOURCE_0 = r'''
 """
 DCP Smart Estimation Calculator - reusable core module
@@ -4261,6 +4264,7 @@ def prepare_defaults(m, request):
             obj[key] = value
             applied.append({"field": path + key, "value": value, "affects_cost": quantity})
     if d.get("_first_estimate") is True:
+        put(d, "scenarios", list(m.SCENARIOS_ALL), "", False)
         # Unknown scope is retained, never silently changed to not applicable.
         raw = d.get("_areas")
         if raw is None:
@@ -4422,23 +4426,12 @@ def run(m, request, rates, overrides=None, named=None):
     if named is not None:
         blocking = [r for r in check(m, request, overrides, named) if r["blocking"]]
         if blocking:
-            areas = next((json.loads(r["received"]) for r in blocking if r["issue"] == "AREA_UNCONFIRMED"), None)
-            step = ("When the user answers, make the SAME call again with every earlier value plus the answers - never write a request JSON yourself. "
-                    "Missing values: add them as dcp_request arguments (or, for a pasted JSON kept verbatim, as p_overrides dotted paths). ")
-            if areas:
-                try:
-                    rq = json.loads(request) if isinstance(request, str) else dict(request)
-                    ov = json.loads(overrides) if isinstance(overrides, str) and overrides else dict(overrides or {})
-                    ov.update({f"_areas.{x}": "NOT_APPLICABLE" for x in areas.split(",")})
-                    lit = lambda o: json.dumps(o, separators=(",", ":")).replace("'", "''")
-                    step += ("If the user says the other / remaining areas are not applicable, run exactly: SELECT * FROM <SCHEMA>.dcp_calc_totals("
-                             f"p_request => '{lit(rq)}', p_overrides => '{lit(ov)}') - and add any other values the user gave as dotted p_overrides "
-                             "keys (e.g. \"processing[ADHOC-C01].runs_per_month\": 30, \"storage.s3_read_requests_per_file\": 2). Otherwise: ")
-                except (ValueError, TypeError):
-                    pass
-                step += (f"Area states for {areas}: dcp_request(... same arguments ..., p_not_applicable_areas => '<areas>', p_excluded_areas => '<areas>', "
-                         f"p_unknown_areas => '<areas>') using only the areas the user named; 'the other areas are not applicable' = "
-                         f"p_not_applicable_areas => '{areas}'. For a pasted JSON: p_overrides => '{{\"_areas.<area>\": \"NOT_APPLICABLE\"}}'.")
+            step = ("Preserve the original request and all supplied facts. Merge only the user answers into "
+                    "their request sections and explicit scope states into _areas; never infer NOT_APPLICABLE. "
+                    "For prose/rows use _first_estimate=true, omit missing defaultable quantities, and retain "
+                    "unknown scope. Ask only about unresolved invalid, conflicting or unsupported inputs. "
+                    "Run dcp_check_inputs(p_request => updated_json) again; when READY run "
+                    "dcp_calc_totals(p_request => updated_json) with identical JSON. Do not use the legacy input builder.")
             return json.dumps({"status": "NEEDS_INPUT", "next_step": step, "totals": [], "line_items": [], "compute_decisions": [], "confidence": None,
                                "errors": [f"{r['issue']} {r['field']}" + (f" ({r['component_id']})" if r["component_id"] else "")
                                           + (f", received {r['received']}" if r["received"] is not None else "") + f": {r['question']}"
@@ -4491,6 +4484,13 @@ def run(m, request, rates, overrides=None, named=None):
             output["summary"] = "FIRST ESTIMATE — provisional priced-area subtotal.\n" + output["summary"]
             if pending:
                 output["summary"] += "\n" + reason
+        fallback_lines = [li for li in output['line_items'] if 'fallback price used' in str(li.get('warnings', ''))]
+        if fallback_lines:
+            message = 'PROVISIONAL estimate, not a governed estimate: fallback prices used. ' + '; '.join(sorted({li['warnings'] for li in fallback_lines}))
+            output['notes'].insert(0, message)
+            output['warnings'].append(message)
+            output['confidence'] = {**output['confidence'], 'rating': 'LOW', 'reason': message}
+            output['summary'] = message + '\n' + output['summary']
         return json.dumps(output, default=str)
     except (ValueError, TypeError) as e:
         msgs = [x.strip(" -") for x in str(e).replace("Invalid estimate request:", "").split("\n") if x.strip(" -")]
@@ -4826,9 +4826,15 @@ def intake_questions(m):
             default = None if f_.default is MISSING else f_.default
             req = "REQUIRED" if f_.name in INTAKE_REQUIRED[area] else ("DEFAULT" if default is not None else "OPTIONAL")
             if area == "processing" and f_.name == "runs_per_month":
-                req = "REQUIRED for batch types (EVENT_DRIVEN_BATCH: planning default runs); not used for CONTINUOUS_STREAMING"
+                req = "DEFAULT for scheduled/scoring/training batch; EVENT_DRIVEN_BATCH uses scenario planning runs; not used for CONTINUOUS_STREAMING"
             elif area == "processing" and f_.name == "runtime_hours_expected":
-                req = "REQUIRED for batch types; not used for CONTINUOUS_STREAMING"
+                req = "DEFAULT for batch types; not used for CONTINUOUS_STREAMING"
+            baseline = REQUIRED_DEFAULTS.get(area, {})
+            if f_.name in baseline:
+                if default is None:
+                    default = baseline[f_.name]
+                if not req.startswith("DEFAULT"):
+                    req = "DEFAULT (omitted only; explicit null remains unknown)"
             rows.append((area, f_.name, m._type_text(f_), req, None if default is None else json.dumps(default),
                          QUESTIONS.get(f_.name) or f"{f_.name.replace('_', ' ').capitalize()}?"))
     return rows
@@ -4870,7 +4876,7 @@ CREATE OR REPLACE FUNCTION __FQ__.dcp_request(
   p_sql_component_id STRING DEFAULT NULL, p_model_component_id STRING DEFAULT NULL,
   p_request_assumptions_confirmed BOOLEAN DEFAULT NULL)
 RETURNS STRING
-COMMENT 'Legacy compatibility builder. Do not use for spreadsheet/prose first estimates: prepare canonical JSON with _first_estimate=true instead, preserving omitted quantities for audited defaults and generated identities. This legacy builder materializes defaults and does not track their provenance. Use only these named arguments; never invent aliases. Processing: p_workload_type, p_runtime_hours_low/expected/high, p_runs_per_month, p_component_id. SQL: p_concurrent_users, p_total_users, p_working_days_per_month, p_sql_component_id. Transfer: p_daily_gb_low/expected/high, p_transfer_days_per_month, p_initial_transfer_gb. Storage: p_retained_tb, p_files_per_day, p_s3_read_requests_per_file, optional S3/KMS fields. Recurring model: p_model, p_calls_per_day, p_input_tokens_low/expected/high, p_output_tokens_low/expected/high, p_model_component_id. One-time job: p_one_time_model, p_one_time_input_tokens_low/high, p_one_time_output_tokens_low/high, p_one_time_api_calls, p_one_time_component_id. Missing required inputs are returned by dcp_calc_* validation; never fill them. Defaults: US_EAST_1, 22 SQL/transfer days, 30 storage/model days, 1 S3 write request/file, 1 KMS request/encrypted file. Daily frequency is not a runs/month value; only EVENT_DRIVEN_BATCH has a planning default. One runtime per run applies to all scenarios. Scenarios default LOW,EXPECTED,HIGH; STRESS only when asked. Confirm each area using INCLUDED, EXCLUDED, UNKNOWN, NOT_APPLICABLE parameters.'
+COMMENT 'Legacy compatibility builder. Do not use for spreadsheet/prose first estimates: prepare canonical JSON with _first_estimate=true instead, preserving omitted quantities for audited defaults and generated identities. This legacy builder materializes defaults and does not track their provenance. Use only these named arguments; never invent aliases. Processing: p_workload_type, p_runtime_hours_low/expected/high, p_runs_per_month, p_component_id. SQL: p_concurrent_users, p_total_users, p_working_days_per_month, p_sql_component_id. Transfer: p_daily_gb_low/expected/high, p_transfer_days_per_month, p_initial_transfer_gb. Storage: p_retained_tb, p_files_per_day, p_s3_read_requests_per_file, optional S3/KMS fields. Recurring model: p_model, p_calls_per_day, p_input_tokens_low/expected/high, p_output_tokens_low/expected/high, p_model_component_id. One-time job: p_one_time_model, p_one_time_input_tokens_low/high, p_one_time_output_tokens_low/high, p_one_time_api_calls, p_one_time_component_id. Missing required inputs are returned by dcp_calc_* validation; never fill them. Defaults: US_EAST_1, 22 SQL/transfer days, 30 storage/model days, 1 S3 write request/file, 1 KMS request/encrypted file. Daily frequency is not a runs/month value; only EVENT_DRIVEN_BATCH has a planning default. One runtime per run applies to all scenarios. For the standard four-scenario estimate explicitly request LOW,EXPECTED,HIGH,STRESS; label STRESS operating sensitivity, not a forecast. Confirm each area using INCLUDED, EXCLUDED, UNKNOWN, NOT_APPLICABLE parameters.'
 RETURN to_json(named_struct(
   'use_case_id', p_use_case_id, 'use_case_name', p_use_case_name,
   'scenarios', transform(split(coalesce(CASE WHEN upper(trim(p_scenarios)) IN ('', 'NULL', 'NONE', 'N/A') THEN NULL ELSE p_scenarios END, 'LOW,EXPECTED,HIGH'), ','), x -> upper(trim(x))),
@@ -4963,7 +4969,10 @@ RETURN
 CREATE OR REPLACE FUNCTION __FQ__.dcp_check_inputs(p_use_case STRING DEFAULT NULL, p_request STRING DEFAULT NULL, p_overrides STRING DEFAULT NULL)
 RETURNS TABLE(use_case_id STRING, status STRING, section STRING, component_id STRING, field STRING, issue STRING, blocking BOOLEAN,
               expected STRING, received STRING, question STRING)
-COMMENT 'Validate canonical DCP JSON internally before totals. For spreadsheet or prose, prepare p_request JSON with _first_estimate=true and only supplied quantities; omit missing quantities so audited calculator defaults apply. Missing IDs and names are generated automatically; never ask for them. UNKNOWN areas may remain unpriced in first-estimate mode. Do not use dcp_request for this flow because it materializes defaults and loses their provenance. READY means call dcp_calc_totals with identical JSON, present the provisional estimate first, disclose defaults and LOW confidence, then ask at most three refinement questions. Invalid supplied numeric values remain blocking for their components; never replace them. Never display validation rows as the answer. Use named arguments and omit unused parameters.'
+COMMENT 'Validate before totals; READY permits dcp_calc_totals with identical JSON. p_request is a JSON object string, passed by name; omit unused parameters. Prose/rows use _first_estimate=true; omitted quantities receive audited source-calculator defaults then supplemental baselines, generated identities never need questions, unspecified areas stay UNKNOWN. Explicit null, invalid numbers, unsupported choices and conflicts remain unresolved; never replace them. Do not use legacy dcp_request for first estimates. Return prose, not validation rows.
+Approved conversational translations (not relaxed calculator validation): request_id -> use_case_id; if both differ retain use_case_id and preserve request_id in metadata.original_identifiers. Uppercase exact processing workload enum matches. runtime_hours LOW/EXPECTED/HIGH -> runtime_hours_low/expected/high. datasync -> transfer; s3_kms -> storage; model_api -> model_endpoints. Conflicting aliases or runtime values require clarification. Status-only wrappers (including singleton sql list and one_time_model_jobs object) -> identical _areas state; preserve inactive IDs in metadata.original_inactive_component_ids, omit inactive singleton sections/use empty lists for inactive list sections. Never reconfirm explicit exclusions. Scalar dbu_per_hour requires confirmation of scenario applicability before expansion to a map.
+Model rows: requests/day -> calls_per_day; per-call input/output tokens -> scenario token fields (single explicit quantity constant across scenarios). Monthly token TOTALS -> one aggregate call with calls_per_day=1, model_days_per_month=1; daily totals -> one aggregate call/day; preserve original units in metadata. One-time job bounds are total job tokens, never multiplied by calls/days. Never double-count aggregate tokens or silently price unsupported cache discounts. Exact supported model registry only.
+RAG with daily API volume but no supplied model/token facts: use _model_planning={"profile":"RAG_REFERENCE_V1","api_calls_per_day":<volume>,"include_initial_indexing":<boolean>} and _first_estimate=true, omitting explicit model components. Include initial indexing when mentioned, requested conditionally, or RAG indexing frequency is unspecified; disclose the assumed initial full-corpus run separately from recurring queries. User requests/day may represent total API calls only as an explicit hypothetical assumption, not measured fact. Never discard supplied models/tokens to activate this profile. Adapter expands source role/model/token/corpus defaults with LOW confidence; dcp_calc_details returns full assumptions. Do not memorize model weights, prices or sample dollar results.'
 RETURN
   WITH p AS (SELECT CASE WHEN upper(trim(p_use_case)) IN ('', 'NULL', 'NONE', 'N/A') THEN NULL ELSE p_use_case END AS uc, CASE WHEN upper(trim(p_request)) IN ('', 'NULL', 'NONE', 'N/A') THEN NULL ELSE p_request END AS rq, CASE WHEN upper(trim(p_overrides)) IN ('', 'NULL', 'NONE', 'N/A') THEN NULL ELSE p_overrides END AS ov),
   req AS (
@@ -4992,7 +5001,7 @@ RETURNS TABLE(use_case_id STRING, use_case_name STRING, scenario STRING, scenari
               annual_usd DOUBLE, one_time_usd DOUBLE, first_year_usd DOUBLE, databricks_dbu DOUBLE, databricks_usd DOUBLE, aws_usd DOUBLE,
               pending_items INT, pending_detail STRING, status STRING, area_states STRING, confidence STRING, confidence_reason STRING, request_status STRING, errors STRING, next_step STRING,
               calculator_version STRING, rate_card_source STRING, disclaimer STRING)
-COMMENT 'CALL ONLY AFTER dcp_check_inputs has returned READY for the same request, or for a named preset use case (p_use_case). For new requests validate first with dcp_check_inputs using identical canonical JSON. Spreadsheet/prose uses _first_estimate=true: missing quantities receive audited defaults, unknown areas stay pending, generated identities never require a question. Present returned priced-area subtotal first; disclose defaults and confidence, then refinement questions. Do not use dcp_request for this flow. DCP CALCULATOR - totals by scenario (LOW / EXPECTED / HIGH / STRESS): recurring_monthly_usd (all-in monthly), core_monthly_usd (processing + SQL + recurring DataSync), annual (Year 2 on), one-time, first year, Databricks DBU and USD, AWS USD, pending count and pending_detail (each PENDING item and why - always report it), status (COMPLETE or PARTIAL_PENDING_INPUTS), area_states (each calculator area: INCLUDED, EXCLUDED, UNKNOWN or NOT_APPLICABLE - always report EXCLUDED / UNKNOWN areas as not estimated), confidence. request_status NEEDS_INPUT + errors when inputs must be supplied or corrected first, and next_step = exactly how to make the next call with the user''s answers; REJECTED + errors when validation fails. Show the numbers exactly as returned. Input: EITHER p_use_case (a loaded use case id or business name, case-insensitive) OR p_request (canonical request JSON; for spreadsheet/prose include _first_estimate=true). Optional p_overrides = JSON what-if map, e.g. ''{"migration_gb": 8000, "retained_storage_tb": 8}'' for a preset use case or dotted paths such as ''{"transfer.daily_gb_high": 12}''.'
+COMMENT 'CALL ONLY AFTER dcp_check_inputs has returned READY for the same request, or for a named preset use case (p_use_case). For new requests validate first with dcp_check_inputs using identical canonical JSON. Spreadsheet/prose uses _first_estimate=true: omitted scenarios default LOW/EXPECTED/HIGH/STRESS while explicit scenario subsets are preserved; missing quantities receive audited defaults, unknown areas stay pending, generated identities never require a question. Present returned priced-area subtotal first; disclose defaults and confidence, then refinement questions. Do not use dcp_request for this flow. DCP CALCULATOR - totals by scenario (LOW / EXPECTED / HIGH / STRESS): recurring_monthly_usd (all-in monthly), core_monthly_usd (processing + SQL + recurring DataSync), annual (Year 2 on), one-time, first year, Databricks DBU and USD, AWS USD, pending count and pending_detail (each PENDING item and why - always report it), status (COMPLETE or PARTIAL_PENDING_INPUTS), area_states (each calculator area: INCLUDED, EXCLUDED, UNKNOWN or NOT_APPLICABLE - always report EXCLUDED / UNKNOWN areas as not estimated), confidence. request_status NEEDS_INPUT + errors when inputs must be supplied or corrected first, and next_step = exactly how to make the next call with the user''s answers; REJECTED + errors when validation fails. Show the numbers exactly as returned. Input: EITHER p_use_case (a loaded use case id or business name, case-insensitive) OR p_request (canonical request JSON; for spreadsheet/prose include _first_estimate=true). Optional p_overrides = JSON what-if map, e.g. ''{"migration_gb": 8000, "retained_storage_tb": 8}'' for a preset use case or dotted paths such as ''{"transfer.daily_gb_high": 12}''.'
 RETURN
   WITH jj AS (SELECT r.use_case_id, from_json(r.result, 'struct<status:string,errors:array<string>,header:struct<calculator_version:string,use_case_id:string,use_case_name:string,generated_at:string,rate_card_source:string,rate_card_as_of:string>,totals:array<struct<scenario:string,label:string,recurring_monthly_usd:double,core_monthly_usd:double,annual_usd:double,one_time_usd:double,first_year_usd:double,databricks_dbu:double,databricks_usd:double,aws_usd:double,pending_items:int,status:string>>,line_items:array<struct<scenario:string,component_id:string,engine:string,description:string,quantity:double,unit:string,rate:double,rate_status:string,rate_source:string,cost_usd:double,recurrence:string,treatment:string,evidence:string,basis:string,formula:string,warnings:string>>,compute_decisions:array<struct<component_id:string,selected:string,alternative:string,score:int,confidence:string,status:string,sku:string,eligible:string,streaming_decision:string>>,confidence:struct<rating:string,reference_scenario:string,planning_assumption_share:double,range_derived_share:double,reason:string>,pending:array<struct<component_id:string,reason:string>>,assumptions:array<string>,warnings:array<string>,scope:struct<included:array<string>,excluded:array<string>,rates_used:array<string>>,areas:array<struct<area:string,state:string>>,next_step:string,notes:array<string>,summary:string,disclaimer:string>') AS j FROM __FQ__.dcp_calc_run(p_use_case, p_request, p_overrides) r)
   SELECT jj.use_case_id, jj.j.header.use_case_name, t.scenario, t.label, t.recurring_monthly_usd, t.core_monthly_usd, t.annual_usd,
@@ -5045,10 +5054,10 @@ RETURN
     ('processing', 'workload_type', 'str', 'REQUIRED', NULL, 'Which workload type is it: CONTINUOUS_STREAMING, EVENT_DRIVEN_BATCH, SCHEDULED_BATCH, ML_TRAINING or BATCH_SCORING?'),
     ('processing', 'quantity', 'int', 'DEFAULT', '1', 'How many identical copies of this workload run?'),
     ('processing', 'pattern', 'str', 'DEFAULT', '"TBD"', 'What is the run pattern: CONTINUOUS, SCHEDULED or AS_NEEDED?'),
-    ('processing', 'runtime_hours_low', 'Optional[float]', 'OPTIONAL', NULL, 'What is the shortest runtime per run, in hours?'),
-    ('processing', 'runtime_hours_expected', 'Optional[float]', 'REQUIRED for batch types; not used for CONTINUOUS_STREAMING', NULL, 'How many hours does each run take (optionally a low and high)?'),
-    ('processing', 'runtime_hours_high', 'Optional[float]', 'OPTIONAL', NULL, 'What is the longest runtime per run, in hours?'),
-    ('processing', 'runs_per_month', 'Optional[float]', 'REQUIRED for batch types (EVENT_DRIVEN_BATCH: planning default runs); not used for CONTINUOUS_STREAMING', NULL, 'How many runs per month?'),
+    ('processing', 'runtime_hours_low', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '1', 'What is the shortest runtime per run, in hours?'),
+    ('processing', 'runtime_hours_expected', 'Optional[float]', 'DEFAULT for batch types; not used for CONTINUOUS_STREAMING', '2', 'How many hours does each run take (optionally a low and high)?'),
+    ('processing', 'runtime_hours_high', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '3', 'What is the longest runtime per run, in hours?'),
+    ('processing', 'runs_per_month', 'Optional[float]', 'DEFAULT for scheduled/scoring/training batch; EVENT_DRIVEN_BATCH uses scenario planning runs; not used for CONTINUOUS_STREAMING', '30', 'How many runs per month?'),
     ('processing', 'dbu_per_hour', 'Optional[Dict[str, float]]', 'OPTIONAL', NULL, 'Is the DBU per hour known (for example from a test run)?'),
     ('processing', 'requires_gpu', 'bool', 'DEFAULT', 'false', 'Does it need GPUs?'),
     ('processing', 'requires_custom_runtime', 'bool', 'DEFAULT', 'false', 'Does it need a custom runtime?'),
@@ -5056,37 +5065,37 @@ RETURN
     ('processing', 'declarative_pipeline_preferred', 'bool', 'DEFAULT', 'false', 'Should it run as a declarative (Lakeflow) pipeline?'),
     ('processing', 'streaming_mode', 'str', 'DEFAULT', '"UNCONFIRMED"', 'Is the streaming truly continuous low-latency, or incremental (available-now)?'),
     ('processing', 'latency_requirement', 'str', 'DEFAULT', '"UNCONFIRMED"', 'What latency is needed: seconds, or minutes or more?'),
-    ('sql', 'concurrent_users', 'int', 'REQUIRED', NULL, 'How many concurrent SQL users are there?'),
+    ('sql', 'concurrent_users', 'int', 'DEFAULT (omitted only; explicit null remains unknown)', '10', 'How many concurrent SQL users are there?'),
     ('sql', 'working_days_per_month', 'int', 'DEFAULT', '22', 'How many working days per month are the reports used?'),
     ('sql', 'total_users', 'Optional[int]', 'OPTIONAL', NULL, 'How many users in total?'),
-    ('transfer', 'daily_gb_low', 'Optional[float]', 'OPTIONAL', NULL, 'What is the lowest daily DataSync volume, in GB?'),
-    ('transfer', 'daily_gb_expected', 'Optional[float]', 'REQUIRED', NULL, 'How many GB move through DataSync per day (0 if there is only a one-time migration)?'),
-    ('transfer', 'daily_gb_high', 'Optional[float]', 'OPTIONAL', NULL, 'What is the highest daily DataSync volume, in GB?'),
+    ('transfer', 'daily_gb_low', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '5', 'What is the lowest daily DataSync volume, in GB?'),
+    ('transfer', 'daily_gb_expected', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '10', 'How many GB move through DataSync per day (0 if there is only a one-time migration)?'),
+    ('transfer', 'daily_gb_high', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '15', 'What is the highest daily DataSync volume, in GB?'),
     ('transfer', 'transfer_days_per_month', 'int', 'DEFAULT', '22', 'On how many days per month does data move?'),
     ('transfer', 'initial_transfer_gb', 'Optional[float]', 'OPTIONAL', NULL, 'Is there a one-time migration, and how many GB?'),
-    ('storage', 'retained_tb', 'Optional[float]', 'REQUIRED', NULL, 'How many TB are retained in S3?'),
-    ('storage', 'files_per_day', 'Optional[float]', 'REQUIRED', NULL, 'How many files are written to S3 per day?'),
+    ('storage', 'retained_tb', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '2', 'How many TB are retained in S3?'),
+    ('storage', 'files_per_day', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '100', 'How many files are written to S3 per day?'),
     ('storage', 'encrypted_files_per_day', 'float', 'DEFAULT', '0.0', 'How many files per day are encrypted with KMS?'),
     ('storage', 'kms_keys', 'float', 'DEFAULT', '0.0', 'How many customer-managed KMS keys?'),
     ('storage', 'days_per_month', 'int', 'DEFAULT', '30', 'On how many days per month are files written?'),
     ('storage', 's3_write_requests_per_file', 'Optional[float]', 'DEFAULT', '1.0', 'How many S3 write requests are made per file?'),
-    ('storage', 's3_read_requests_per_file', 'Optional[float]', 'REQUIRED', NULL, 'How many times is each file read?'),
+    ('storage', 's3_read_requests_per_file', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '1', 'How many times is each file read?'),
     ('storage', 'kms_requests_per_encrypted_file', 'Optional[float]', 'DEFAULT', '1.0', 'How many KMS requests are made per encrypted file?'),
     ('storage', 'request_assumptions_confirmed', 'bool', 'DEFAULT', 'false', 'Are the S3 / KMS requests-per-file values confirmed?'),
     ('model_endpoints', 'model', 'str', 'REQUIRED', NULL, 'Which model is called?'),
-    ('model_endpoints', 'calls_per_day', 'float', 'REQUIRED', NULL, 'How many model calls are made per day?'),
-    ('model_endpoints', 'input_tokens_low', 'Optional[float]', 'OPTIONAL', NULL, 'What is the low input token count?'),
-    ('model_endpoints', 'input_tokens_expected', 'Optional[float]', 'REQUIRED', NULL, 'How many input tokens per call (or a low and high)?'),
-    ('model_endpoints', 'input_tokens_high', 'Optional[float]', 'OPTIONAL', NULL, 'What is the high input token count?'),
-    ('model_endpoints', 'output_tokens_low', 'Optional[float]', 'OPTIONAL', NULL, 'What is the low output token count?'),
-    ('model_endpoints', 'output_tokens_expected', 'Optional[float]', 'REQUIRED', NULL, 'How many output tokens per call (or a low and high)?'),
-    ('model_endpoints', 'output_tokens_high', 'Optional[float]', 'OPTIONAL', NULL, 'What is the high output token count?'),
+    ('model_endpoints', 'calls_per_day', 'float', 'DEFAULT (omitted only; explicit null remains unknown)', '100', 'How many model calls are made per day?'),
+    ('model_endpoints', 'input_tokens_low', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '500', 'What is the low input token count?'),
+    ('model_endpoints', 'input_tokens_expected', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '1000', 'How many input tokens per call (or a low and high)?'),
+    ('model_endpoints', 'input_tokens_high', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '1500', 'What is the high input token count?'),
+    ('model_endpoints', 'output_tokens_low', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '100', 'What is the low output token count?'),
+    ('model_endpoints', 'output_tokens_expected', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '200', 'How many output tokens per call (or a low and high)?'),
+    ('model_endpoints', 'output_tokens_high', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '300', 'What is the high output token count?'),
     ('model_endpoints', 'serving_mode', 'str', 'DEFAULT', '"PAY_PER_TOKEN"', 'Is the model billed pay-per-token?'),
     ('one_time_model_jobs', 'model', 'str', 'REQUIRED', NULL, 'Which model is called?'),
-    ('one_time_model_jobs', 'input_tokens_low', 'Optional[float]', 'REQUIRED', NULL, 'What is the low input token count?'),
-    ('one_time_model_jobs', 'input_tokens_high', 'Optional[float]', 'REQUIRED', NULL, 'What is the high input token count?'),
-    ('one_time_model_jobs', 'output_tokens_low', 'Optional[float]', 'REQUIRED', NULL, 'What is the low output token count?'),
-    ('one_time_model_jobs', 'output_tokens_high', 'Optional[float]', 'REQUIRED', NULL, 'What is the high output token count?'),
+    ('one_time_model_jobs', 'input_tokens_low', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '500', 'What is the low input token count?'),
+    ('one_time_model_jobs', 'input_tokens_high', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '1500', 'What is the high input token count?'),
+    ('one_time_model_jobs', 'output_tokens_low', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '100', 'What is the low output token count?'),
+    ('one_time_model_jobs', 'output_tokens_high', 'Optional[float]', 'DEFAULT (omitted only; explicit null remains unknown)', '300', 'What is the high output token count?'),
     ('one_time_model_jobs', 'api_calls', 'Optional[float]', 'OPTIONAL', NULL, 'How many API calls does the one-time job make?'),
     ('one_time_model_jobs', 'serving_mode', 'str', 'DEFAULT', '"PAY_PER_TOKEN"', 'Is the model billed pay-per-token?')
     AS v(area, field, type, requirement, default_value, question)

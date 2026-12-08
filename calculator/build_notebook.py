@@ -7,7 +7,7 @@ source = (ROOT/'calculator/rate_refresh.py').read_text()
 notebook = '''# Databricks notebook source
 # MAGIC %md
 # MAGIC # Refresh DCP rates
-# MAGIC Databricks DBU prices come from the selected system billing table. Missing or ambiguous prices stay PENDING. AWS rates retain their calculator-registry basis.
+# MAGIC Databricks DBU prices come from the selected system billing table. Active regional prices are preferred, then active generic, latest expired regional and latest expired generic. Fallbacks are provisional, not governed; missing or conflicting prices stay PENDING. AWS rates retain their calculator-registry basis.
 
 # COMMAND ----------
 import json

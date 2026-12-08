@@ -126,6 +126,7 @@ def prepare_defaults(m, request):
             obj[key] = value
             applied.append({"field": path + key, "value": value, "affects_cost": quantity})
     if d.get("_first_estimate") is True:
+        put(d, "scenarios", list(m.SCENARIOS_ALL), "", False)
         # Unknown scope is retained, never silently changed to not applicable.
         raw = d.get("_areas")
         if raw is None:
@@ -287,23 +288,12 @@ def run(m, request, rates, overrides=None, named=None):
     if named is not None:
         blocking = [r for r in check(m, request, overrides, named) if r["blocking"]]
         if blocking:
-            areas = next((json.loads(r["received"]) for r in blocking if r["issue"] == "AREA_UNCONFIRMED"), None)
-            step = ("When the user answers, make the SAME call again with every earlier value plus the answers - never write a request JSON yourself. "
-                    "Missing values: add them as dcp_request arguments (or, for a pasted JSON kept verbatim, as p_overrides dotted paths). ")
-            if areas:
-                try:
-                    rq = json.loads(request) if isinstance(request, str) else dict(request)
-                    ov = json.loads(overrides) if isinstance(overrides, str) and overrides else dict(overrides or {})
-                    ov.update({f"_areas.{x}": "NOT_APPLICABLE" for x in areas.split(",")})
-                    lit = lambda o: json.dumps(o, separators=(",", ":")).replace("'", "''")
-                    step += ("If the user says the other / remaining areas are not applicable, run exactly: SELECT * FROM <SCHEMA>.dcp_calc_totals("
-                             f"p_request => '{lit(rq)}', p_overrides => '{lit(ov)}') - and add any other values the user gave as dotted p_overrides "
-                             "keys (e.g. \"processing[ADHOC-C01].runs_per_month\": 30, \"storage.s3_read_requests_per_file\": 2). Otherwise: ")
-                except (ValueError, TypeError):
-                    pass
-                step += (f"Area states for {areas}: dcp_request(... same arguments ..., p_not_applicable_areas => '<areas>', p_excluded_areas => '<areas>', "
-                         f"p_unknown_areas => '<areas>') using only the areas the user named; 'the other areas are not applicable' = "
-                         f"p_not_applicable_areas => '{areas}'. For a pasted JSON: p_overrides => '{{\"_areas.<area>\": \"NOT_APPLICABLE\"}}'.")
+            step = ("Preserve the original request and all supplied facts. Merge only the user answers into "
+                    "their request sections and explicit scope states into _areas; never infer NOT_APPLICABLE. "
+                    "For prose/rows use _first_estimate=true, omit missing defaultable quantities, and retain "
+                    "unknown scope. Ask only about unresolved invalid, conflicting or unsupported inputs. "
+                    "Run dcp_check_inputs(p_request => updated_json) again; when READY run "
+                    "dcp_calc_totals(p_request => updated_json) with identical JSON. Do not use the legacy input builder.")
             return json.dumps({"status": "NEEDS_INPUT", "next_step": step, "totals": [], "line_items": [], "compute_decisions": [], "confidence": None,
                                "errors": [f"{r['issue']} {r['field']}" + (f" ({r['component_id']})" if r["component_id"] else "")
                                           + (f", received {r['received']}" if r["received"] is not None else "") + f": {r['question']}"
@@ -356,6 +346,13 @@ def run(m, request, rates, overrides=None, named=None):
             output["summary"] = "FIRST ESTIMATE — provisional priced-area subtotal.\n" + output["summary"]
             if pending:
                 output["summary"] += "\n" + reason
+        fallback_lines = [li for li in output['line_items'] if 'fallback price used' in str(li.get('warnings', ''))]
+        if fallback_lines:
+            message = 'PROVISIONAL estimate, not a governed estimate: fallback prices used. ' + '; '.join(sorted({li['warnings'] for li in fallback_lines}))
+            output['notes'].insert(0, message)
+            output['warnings'].append(message)
+            output['confidence'] = {**output['confidence'], 'rating': 'LOW', 'reason': message}
+            output['summary'] = message + '\n' + output['summary']
         return json.dumps(output, default=str)
     except (ValueError, TypeError) as e:
         msgs = [x.strip(" -") for x in str(e).replace("Invalid estimate request:", "").split("\n") if x.strip(" -")]
@@ -691,9 +688,15 @@ def intake_questions(m):
             default = None if f_.default is MISSING else f_.default
             req = "REQUIRED" if f_.name in INTAKE_REQUIRED[area] else ("DEFAULT" if default is not None else "OPTIONAL")
             if area == "processing" and f_.name == "runs_per_month":
-                req = "REQUIRED for batch types (EVENT_DRIVEN_BATCH: planning default runs); not used for CONTINUOUS_STREAMING"
+                req = "DEFAULT for scheduled/scoring/training batch; EVENT_DRIVEN_BATCH uses scenario planning runs; not used for CONTINUOUS_STREAMING"
             elif area == "processing" and f_.name == "runtime_hours_expected":
-                req = "REQUIRED for batch types; not used for CONTINUOUS_STREAMING"
+                req = "DEFAULT for batch types; not used for CONTINUOUS_STREAMING"
+            baseline = REQUIRED_DEFAULTS.get(area, {})
+            if f_.name in baseline:
+                if default is None:
+                    default = baseline[f_.name]
+                if not req.startswith("DEFAULT"):
+                    req = "DEFAULT (omitted only; explicit null remains unknown)"
             rows.append((area, f_.name, m._type_text(f_), req, None if default is None else json.dumps(default),
                          QUESTIONS.get(f_.name) or f"{f_.name.replace('_', ' ').capitalize()}?"))
     return rows

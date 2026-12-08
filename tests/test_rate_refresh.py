@@ -10,7 +10,7 @@ from rate_refresh import refresh_rates
 class SparkStub:
     def __init__(self, prices): self.prices=prices; self.rows=None; self.table=None; self.queries=[]
     def sql(self, query): self.queries.append(query); return self
-    def collect(self): return [(value,) for value in self.prices]
+    def collect(self): return [(value, 'TEST_SKU', '2026-01-01', None, 0) if isinstance(value, (int,float)) else value for value in self.prices]
     def createDataFrame(self, rows, schema): self.rows=rows; return self
     def selectExpr(self,*args): return self
     @property
@@ -47,3 +47,18 @@ class RateRefreshTests(unittest.TestCase):
         for source,region in [('OTHER','US_EAST_N_VIRGINIA'),('ACCOUNT_PRICES',"invalid' suffix")]:
             with self.assertRaises(ValueError):refresh_rates(spark,'catalog.dcp',self.seed,source,region)
         self.assertEqual(spark.queries,[])
+
+    def test_expired_and_generic_fallbacks_are_reference_only_and_audited(self):
+        for priority in (1,2,3):
+            with self.subTest(priority=priority):
+                spark=SparkStub([(0.37,'GENERIC_SKU','2026-01-01','2026-11-01',priority)])
+                refresh_rates(spark,'catalog.dcp',self.seed,'ACCOUNT_PRICES','US_EAST_N_VIRGINIA')
+                for row in spark.rows:
+                    if row[0]=='DATABRICKS' and row[3]=='DBU':
+                        self.assertEqual(row[5:7],(0.37,'REFERENCE_ONLY'))
+                        self.assertIn('PROVISIONAL estimate, not a governed estimate',row[11])
+                        self.assertIn('2026-11-01',row[11])
+                        self.assertEqual(row[12],'GENERIC_SKU')
+                        self.assertIsNone(row[9])
+                        if priority>=2:self.assertIn('expired',row[11])
+                        if priority in (1,3):self.assertIn('generic SKU',row[11])
