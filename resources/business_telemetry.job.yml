@@ -1,0 +1,55 @@
+resources:
+  jobs:
+    business_telemetry:
+      name: dcp-genie-native-monitoring-archive
+      description: Native audit activity and API-visible conversations feed aggregate business usage reporting. Restricted raw content; disabled by default.
+      max_concurrent_runs: 1
+      timeout_seconds: 3600
+      schedule:
+        quartz_cron_expression: ${var.telemetry_schedule_cron}
+        timezone_id: ${var.telemetry_schedule_timezone}
+        pause_status: ${var.telemetry_schedule_pause_status}
+      tasks:
+        - task_key: collection_enabled
+          condition_task:
+            op: EQUAL_TO
+            left: ${var.telemetry_enabled}
+            right: "true"
+        - task_key: materialize_activity
+          depends_on:
+            - task_key: collection_enabled
+              outcome: "true"
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ../sql/15_genie_activity.sql
+            parameters:
+              activity_table: ${var.telemetry_catalog}.${var.telemetry_schema}.genie_activity
+              source_agent_id: ${var.space_id}
+              source_workspace_id: ${var.telemetry_workspace_id}
+              retention_days: ${var.telemetry_retention_days}
+        - task_key: archive_conversations
+          depends_on:
+            - task_key: collection_enabled
+              outcome: "true"
+          environment_key: telemetry_environment
+          notebook_task:
+            notebook_path: ../notebooks/11_business_usage_telemetry.py
+            base_parameters:
+              enabled: ${var.telemetry_enabled}
+              source_space_id: ${var.space_id}
+              telemetry_catalog: ${var.telemetry_catalog}
+              telemetry_schema: ${var.telemetry_schema}
+              retention_days: ${var.telemetry_retention_days}
+        - task_key: refresh_usage_analytics
+          depends_on:
+            - task_key: materialize_activity
+            - task_key: archive_conversations
+          run_job_task:
+            job_id: ${resources.jobs.usage_analytics.id}
+      environments:
+        - environment_key: telemetry_environment
+          spec:
+            client: "4"
+            dependencies:
+              - databricks-sdk>=0.85,<1

@@ -44,6 +44,67 @@ variables:
     description: Service principal application ID for production jobs
     default: ""
 
+  rate_refresh_schedule_cron:
+    description: Quartz cron for the rate refresh job
+    default: "0 0 5 * * ?"
+  rate_refresh_schedule_timezone:
+    default: UTC
+  gepa_experiment_path:
+    description: MLflow experiment path for instruction optimization
+    default: /Shared/dcp-genie-gepa
+  gepa_prompt_name:
+    description: Fully qualified UC prompt name
+    default: ${var.catalog}.${var.schema}.dcp_genie_gepa
+  gepa_reflection_model:
+    description: Model URI used by GEPA reflection
+    default: databricks:/databricks-claude-sonnet-4-6
+  gepa_max_metric_calls:
+    description: GEPA evaluation budget
+    default: "24"
+  telemetry_schedule_cron:
+    description: Quartz cron for business telemetry collection
+    default: "0 0 6 * * ?"
+  telemetry_schedule_timezone:
+    default: UTC
+
+  usage_analytics_job_name:
+    default: ${bundle.name}-${bundle.target}-usage-analytics
+  usage_dashboard_name:
+    description: Dashboard display name; unique within its configured folder
+    default: ${var.space_title} — Usage Analytics
+  usage_dashboard_parent_path:
+    description: Existing workspace folder for a new dashboard
+    default: ${workspace.root_path}
+  usage_dashboard_id:
+    description: Optional existing dashboard ID; blank discovers by name/folder or creates
+    default: ""
+  usage_dashboard_query_timeout_seconds:
+    default: "300"
+
+  telemetry_enabled:
+    description: Opt in to restricted raw activity and API-visible transcript collection
+    default: "false"
+  telemetry_schedule_pause_status:
+    default: PAUSED
+  telemetry_catalog:
+    description: Monitoring catalog; inherits the estimator catalog unless overridden
+    default: ${var.catalog}
+  telemetry_schema:
+    description: Monitoring schema; inherits the estimator schema unless overridden
+    default: ${var.schema}
+  telemetry_workspace_id:
+    description: Source workspace ID for scoping region-wide audit events
+    default: ""
+  telemetry_retention_days:
+    description: Approved retention window; raw audit parameters and conversation content are sensitive
+    default: "90"
+  telemetry_reporting_catalog:
+    description: Catalog for approved stakeholder aggregate views
+    default: ${var.telemetry_catalog}
+  telemetry_reporting_schema:
+    description: Schema for aggregate views; no raw conversations exposed
+    default: ${var.telemetry_schema}
+
 targets:
   dev:
     mode: development
@@ -66,6 +127,9 @@ targets:
       aws_pricing_table_name: aws_pricing_list
       warehouse_id: 2b169603bdabc084
       rate_source: LIST_PRICES
+      telemetry_workspace_id: "7474644082064164"
+      usage_dashboard_id: 01f1f33fb4ac116495b81a56edc06ea7
+      usage_dashboard_name: DCP Estimator — Usage Analytics
       space_title: DCP Phase 1 DAB validation
       schedule_pause_status: PAUSED
   mastercard:

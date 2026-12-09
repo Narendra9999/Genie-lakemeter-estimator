@@ -121,3 +121,11 @@ The opt-in Databricks GEPA job imports Genie monitoring ratings and full convers
 ## Genie policy maintenance
 
 See the [best-practices review](docs/GENIE_BEST_PRACTICES_REVIEW.md) for the short global policy, function-contract responsibilities and known presentation limitations. Change calculator rules in their owning modules, regenerate artifacts, and validate conversations before updating the live agent.
+
+## Business usage telemetry and conversation archive
+
+Use native Genie Monitor/Weekly digest for adoption and feedback. An opt-in scheduled job materializes scoped `system.access.audit` activity and archives API-visible Chat messages/Agent items into separate restricted Delta tables. Aggregate views and a Usage Analytics dashboard cover users, estimate-request volume, workload demand, input quality and observed outcomes. Successful estimates require calculator evidence; incomplete, failed and unverified requests remain distinct. Audit events are not transcripts; API archives are not guaranteed complete. Collection is disabled/paused by default; see [configuration, access and coverage limits](docs/BUSINESS_USAGE_TELEMETRY.md).
+
+Notebook deployment settings are supplied through DAB variables and widgets. Telemetry defaults to the estimator catalog/schema; retention, schedules and GEPA experiment/model settings can be overridden per environment. See the [parameterization reference](docs/BUSINESS_USAGE_TELEMETRY.md#notebook-and-deployment-parameterization).
+
+The resource-managed `usage_analytics` job refreshes reporting views and dynamically creates/updates the configured dashboard. It runs after telemetry ingestion and can be run independently. Dashboard identity, folder, catalog/schema, warehouse and title are deployment parameters.

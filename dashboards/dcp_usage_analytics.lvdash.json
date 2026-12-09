@@ -1,0 +1,905 @@
+{
+  "datasets": [
+    {
+      "name": "adoption",
+      "displayName": "Adoption",
+      "queryLines": [
+        "SELECT unique_users, audit_activity_events, unattributed_activity_events, CASE WHEN audit_activity_events=0 THEN 'NO_MATCHING_AUDIT_EVENTS' ELSE 'SCOPED_AUDIT_ACTIVITY' END AS audit_coverage FROM dcp_usage_adoption\n"
+      ]
+    },
+    {
+      "name": "summary",
+      "displayName": "Summary",
+      "queryLines": [
+        "SELECT observed_user_turns, estimate_requests, successful_estimates, incomplete_estimates, failed_estimates, unverified_estimates, in_progress_estimates, keyword_detected_requests, known_outcome_success_rate FROM dcp_usage_summary\n"
+      ]
+    },
+    {
+      "name": "adoption_trend",
+      "displayName": "Adoption Trend",
+      "queryLines": [
+        "SELECT event_date, active_users, activity_events, api_error_events FROM dcp_usage_adoption_daily ORDER BY event_date\n"
+      ]
+    },
+    {
+      "name": "volume",
+      "displayName": "Volume",
+      "queryLines": [
+        "SELECT event_date, outcome, requests FROM dcp_usage_daily ORDER BY event_date, outcome\n"
+      ]
+    },
+    {
+      "name": "workloads",
+      "displayName": "Workloads",
+      "queryLines": [
+        "SELECT workload_pattern, sum(requests) AS requests FROM dcp_usage_workloads GROUP BY workload_pattern ORDER BY requests DESC\n"
+      ]
+    },
+    {
+      "name": "input_quality",
+      "displayName": "Input Quality",
+      "queryLines": [
+        "SELECT validation_issue, sum(affected_requests) AS affected_requests FROM dcp_usage_input_quality GROUP BY validation_issue ORDER BY affected_requests DESC\n"
+      ]
+    },
+    {
+      "name": "reliability",
+      "displayName": "Reliability",
+      "queryLines": [
+        "SELECT outcome, failure_category, sum(affected_requests) AS affected_requests FROM dcp_usage_failures GROUP BY outcome, failure_category ORDER BY affected_requests DESC\n"
+      ]
+    },
+    {
+      "name": "genie",
+      "displayName": "Genie",
+      "queryLines": [
+        "SELECT genie_status, sum(user_turns) AS user_turns FROM dcp_usage_genie_status GROUP BY genie_status ORDER BY user_turns DESC\n"
+      ]
+    },
+    {
+      "name": "freshness",
+      "displayName": "Freshness",
+      "queryLines": [
+        "SELECT last_archive_refresh FROM dcp_usage_freshness\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "usage_analytics",
+      "displayName": "Usage Analytics",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# DCP Estimator \u2014 Usage Analytics"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "scope",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Configured retention window. Adoption counts audit identities; estimate outcomes use API-visible calculator evidence. Incomplete \u2260 failure. Unverified requests are shown separately. No raw conversations in this dashboard."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "Audited_Unique_Users",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "adoption",
+                  "fields": [
+                    {
+                      "name": "unique_users",
+                      "expression": "`unique_users`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "unique_users",
+                  "displayName": "Audited Unique Users",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Audited Unique Users"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Estimate_Requests",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "summary",
+                  "fields": [
+                    {
+                      "name": "estimate_requests",
+                      "expression": "`estimate_requests`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "estimate_requests",
+                  "displayName": "Estimate Requests",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Estimate Requests"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 3,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Successful_Estimates",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "summary",
+                  "fields": [
+                    {
+                      "name": "successful_estimates",
+                      "expression": "`successful_estimates`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "successful_estimates",
+                  "displayName": "Successful Estimates",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Successful Estimates"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 3,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Incomplete_Estimates",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "summary",
+                  "fields": [
+                    {
+                      "name": "incomplete_estimates",
+                      "expression": "`incomplete_estimates`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "incomplete_estimates",
+                  "displayName": "Incomplete Estimates",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Incomplete Estimates"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Failed_Estimates",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "summary",
+                  "fields": [
+                    {
+                      "name": "failed_estimates",
+                      "expression": "`failed_estimates`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "failed_estimates",
+                  "displayName": "Failed Estimates",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed Estimates"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 6,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Unverified_Estimate_Requests",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "summary",
+                  "fields": [
+                    {
+                      "name": "unverified_estimates",
+                      "expression": "`unverified_estimates`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "unverified_estimates",
+                  "displayName": "Unverified Estimate Requests",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Unverified Estimate Requests"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 6,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Daily_Active_Users",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "adoption_trend",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    },
+                    {
+                      "name": "active_users",
+                      "expression": "`active_users`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "active_users",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Daily Active Users"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "Estimate_Volume_And_Outcomes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "volume",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    },
+                    {
+                      "name": "requests",
+                      "expression": "`requests`"
+                    },
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "requests",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "outcome",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Estimate Volume And Outcomes"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 9,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "Requested_Workload_Patterns",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "workloads",
+                  "fields": [
+                    {
+                      "name": "workload_pattern",
+                      "expression": "`workload_pattern`"
+                    },
+                    {
+                      "name": "requests",
+                      "expression": "`requests`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "workload_pattern",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "requests",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Requested Workload Patterns"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "Input_Validation_Issues",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "input_quality",
+                  "fields": [
+                    {
+                      "name": "validation_issue",
+                      "expression": "`validation_issue`"
+                    },
+                    {
+                      "name": "affected_requests",
+                      "expression": "`affected_requests`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "validation_issue",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "affected_requests",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Input Validation Issues"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 14,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "Failure_And_Incomplete_Categories",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reliability",
+                  "fields": [
+                    {
+                      "name": "failure_category",
+                      "expression": "`failure_category`"
+                    },
+                    {
+                      "name": "affected_requests",
+                      "expression": "`affected_requests`"
+                    },
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "failure_category",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "affected_requests",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "outcome",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failure And Incomplete Categories"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 19,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "Genie_User_Turn_Status",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "genie",
+                  "fields": [
+                    {
+                      "name": "genie_status",
+                      "expression": "`genie_status`"
+                    },
+                    {
+                      "name": "user_turns",
+                      "expression": "`user_turns`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "genie_status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "user_turns",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Genie User Turn Status"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 19,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "Reliability_And_Coverage",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "summary",
+                  "fields": [
+                    {
+                      "name": "observed_user_turns",
+                      "expression": "`observed_user_turns`"
+                    },
+                    {
+                      "name": "in_progress_estimates",
+                      "expression": "`in_progress_estimates`"
+                    },
+                    {
+                      "name": "keyword_detected_requests",
+                      "expression": "`keyword_detected_requests`"
+                    },
+                    {
+                      "name": "known_outcome_success_rate",
+                      "expression": "`known_outcome_success_rate`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "observed_user_turns",
+                    "displayName": "Observed User Turns"
+                  },
+                  {
+                    "fieldName": "in_progress_estimates",
+                    "displayName": "In Progress Estimates"
+                  },
+                  {
+                    "fieldName": "keyword_detected_requests",
+                    "displayName": "Keyword Detected Requests"
+                  },
+                  {
+                    "fieldName": "known_outcome_success_rate",
+                    "displayName": "Known Outcome Success Rate"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Reliability And Coverage"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 24,
+            "width": 12,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "Last_Archive_Refresh",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "freshness",
+                  "fields": [
+                    {
+                      "name": "last_archive_refresh",
+                      "expression": "`last_archive_refresh`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "last_archive_refresh",
+                    "displayName": "Last successful archive refresh (UTC)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Last Archive Refresh"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 28,
+            "width": 12,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "Audit_Identity_Coverage",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "adoption",
+                  "fields": [
+                    {
+                      "name": "audit_activity_events",
+                      "expression": "`audit_activity_events`"
+                    },
+                    {
+                      "name": "unattributed_activity_events",
+                      "expression": "`unattributed_activity_events`"
+                    },
+                    {
+                      "name": "audit_coverage",
+                      "expression": "`audit_coverage`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "audit_activity_events",
+                    "displayName": "Audit Activity Events"
+                  },
+                  {
+                    "fieldName": "unattributed_activity_events",
+                    "displayName": "Unattributed Activity Events"
+                  },
+                  {
+                    "fieldName": "audit_coverage",
+                    "displayName": "Audit Coverage"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Audit Identity Coverage"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 31,
+            "width": 12,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "definitions",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Success rate uses known terminal outcomes only (success / success + incomplete + failure); unverified and in-progress are excluded. Multiple workload patterns can belong to one request. Daily active users must not be summed for period uniques. API-visible archives omit some interactions; zero audit events does not prove zero users."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 34,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ]
+}

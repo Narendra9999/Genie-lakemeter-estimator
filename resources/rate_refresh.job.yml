@@ -6,8 +6,8 @@ resources:
       max_concurrent_runs: 1
       timeout_seconds: 3600
       schedule:
-        quartz_cron_expression: "0 0 5 * * ?"
-        timezone_id: UTC
+        quartz_cron_expression: ${var.rate_refresh_schedule_cron}
+        timezone_id: ${var.rate_refresh_schedule_timezone}
         pause_status: ${var.schedule_pause_status}
       tasks:
         - task_key: refresh_rates

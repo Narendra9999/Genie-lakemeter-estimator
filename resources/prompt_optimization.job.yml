@@ -12,10 +12,10 @@ resources:
             notebook_path: ../notebooks/10_optimize_genie_instructions.py
             base_parameters:
               source_space_id: ${var.space_id}
-              experiment_path: /Shared/dcp-genie-gepa
-              prompt_name: ${var.catalog}.${var.schema}.dcp_genie_gepa
-              reflection_model: databricks:/databricks-claude-sonnet-4-6
-              max_metric_calls: "24"
+              experiment_path: ${var.gepa_experiment_path}
+              prompt_name: ${var.gepa_prompt_name}
+              reflection_model: ${var.gepa_reflection_model}
+              max_metric_calls: ${var.gepa_max_metric_calls}
       environments:
         - environment_key: gepa_environment
           spec:

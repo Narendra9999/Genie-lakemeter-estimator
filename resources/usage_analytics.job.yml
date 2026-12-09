@@ -1,0 +1,37 @@
+resources:
+  jobs:
+    usage_analytics:
+      name: ${var.usage_analytics_job_name}
+      description: Refresh aggregate views and dynamically create/update a draft Usage Analytics dashboard in the configured environment.
+      max_concurrent_runs: 1
+      timeout_seconds: 3600
+      tasks:
+        - task_key: refresh_usage_views
+          environment_key: dashboard_environment
+          notebook_task:
+            notebook_path: ../notebooks/12_usage_analytics_views.py
+            base_parameters:
+              monitoring_catalog: ${var.telemetry_catalog}
+              monitoring_schema: ${var.telemetry_schema}
+              reporting_catalog: ${var.telemetry_reporting_catalog}
+              reporting_schema: ${var.telemetry_reporting_schema}
+        - task_key: deploy_usage_dashboard
+          depends_on:
+            - task_key: refresh_usage_views
+          environment_key: dashboard_environment
+          notebook_task:
+            notebook_path: ../notebooks/13_deploy_usage_dashboard.py
+            base_parameters:
+              reporting_catalog: ${var.telemetry_reporting_catalog}
+              reporting_schema: ${var.telemetry_reporting_schema}
+              warehouse_id: ${var.warehouse_id}
+              dashboard_name: ${var.usage_dashboard_name}
+              dashboard_parent_path: ${var.usage_dashboard_parent_path}
+              dashboard_id: ${var.usage_dashboard_id}
+              query_timeout_seconds: ${var.usage_dashboard_query_timeout_seconds}
+      environments:
+        - environment_key: dashboard_environment
+          spec:
+            client: "4"
+            dependencies:
+              - databricks-sdk>=0.172,<1
